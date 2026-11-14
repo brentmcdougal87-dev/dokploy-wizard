@@ -2075,3 +2075,51 @@ def test_model_sync_first_cycle_completed_polls_healthcheck(
     assert not shared_core_module._model_sync_first_cycle_completed(
         "sync-container", attempts=2, delay_seconds=0.0, sleep_fn=lambda _s: None
     )
+
+
+def test_verify_dokploy_ai_provider_accepts_listing_that_omits_api_key() -> None:
+    from dokploy_wizard.dokploy.client import (
+        DokployAiProvider,
+        DokployAiProviderTestConnectionResult,
+    )
+    from dokploy_wizard.dokploy.shared_core import verify_dokploy_ai_provider
+
+    class TestConnectionClient(FakeDokployApiClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls: list[tuple[str, str, str]] = []
+
+        def ai_provider_test_connection(self, *, api_url: str, api_key: str, model: str):  # type: ignore[no-untyped-def]
+            self.calls.append((api_url, api_key, model))
+            return DokployAiProviderTestConnectionResult(success=True, message="ok")
+
+    generated = _generated_keys()
+    client = TestConnectionClient()
+    # Dokploy >= 0.31 strips apiKey from ai.getAll responses.
+    client._ai_providers = [
+        DokployAiProvider(
+            ai_id="ai-wizard-existing",
+            name="Dokploy Wizard LiteLLM",
+            api_url="http://openmerge-shared-litellm:4000/v1",
+            api_key=None,
+            model="opencode-go/deepseek-v4.1-flash",
+            is_enabled=True,
+        )
+    ]
+
+    result = verify_dokploy_ai_provider(
+        client,
+        litellm_service_name="openmerge-shared-litellm",
+        generated_keys=generated,
+    )
+
+    assert result.passed is True
+    assert "api_key_not_returned_by_dokploy" in result.detail
+    assert client.calls == [
+        (
+            "http://openmerge-shared-litellm:4000/v1",
+            generated.virtual_keys["dokploy-ai"],
+            "opencode-go/deepseek-v4.1-flash",
+        )
+    ]
+    assert generated.virtual_keys["dokploy-ai"] not in result.detail

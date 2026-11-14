@@ -88,7 +88,8 @@ class DokployAiProvider:
     ai_id: str
     name: str
     api_url: str
-    api_key: str
+    # Dokploy >= 0.31 omits apiKey from ai.getAll responses.
+    api_key: str | None
     model: str
     is_enabled: bool
 
@@ -473,6 +474,7 @@ class DokployApiClient:
                     "model": model,
                     "isEnabled": is_enabled,
                 },
+                allow_scalar=True,
             )
         except DokployApiError as error:
             if self._ai_provider_create_session_fallback is None or not _is_unauthorized_error(
@@ -489,7 +491,13 @@ class DokployApiClient:
             if isinstance(payload, dict):
                 payload = payload.get("data", payload)
         if not isinstance(payload, dict):
-            raise DokployApiError("Dokploy ai.create response must be an object.")
+            # Dokploy >= 0.31 answers ai.create with an empty JSON array instead of
+            # the created record, so recover the provider from ai.getAll.
+            return self._recover_ai_provider_after_mutation(
+                name=name,
+                api_url=api_url,
+                model=model,
+            )
         return _parse_ai_provider(payload)
 
     def ai_provider_update(
@@ -514,6 +522,7 @@ class DokployApiClient:
                     "model": model,
                     "isEnabled": is_enabled,
                 },
+                allow_scalar=True,
             )
         except DokployApiError as error:
             if self._ai_provider_update_session_fallback is None or not _is_unauthorized_error(
@@ -531,9 +540,37 @@ class DokployApiClient:
             if isinstance(payload, dict):
                 payload = payload.get("data", payload)
         if not isinstance(payload, dict):
-            raise DokployApiError("Dokploy ai.update response must be an object.")
+            # Dokploy >= 0.31 answers ai.update without the updated record.
+            return self._recover_ai_provider_after_mutation(
+                name=name,
+                api_url=api_url,
+                model=model,
+                ai_id=ai_id,
+            )
         return _parse_ai_provider(payload)
 
+    def _recover_ai_provider_after_mutation(
+        self,
+        *,
+        name: str,
+        api_url: str,
+        model: str,
+        ai_id: str | None = None,
+    ) -> DokployAiProvider:
+        matches = [
+            provider
+            for provider in self.ai_providers_all()
+            if provider.name == name
+            and provider.api_url == api_url
+            and provider.model == model
+            and (ai_id is None or provider.ai_id == ai_id)
+        ]
+        if len(matches) != 1:
+            raise DokployApiError(
+                "Dokploy AI provider mutation succeeded but recovery found "
+                f"{len(matches)} matching records."
+            )
+        return matches[0]
 
     def ai_provider_test_connection(
         self,
@@ -551,7 +588,14 @@ class DokployApiClient:
             payload = payload.get("data", payload)
         return _parse_ai_provider_test_connection_result(payload)
 
-    def _request_json(self, method: str, path: str, payload: Any | None = None) -> Any:
+    def _request_json(
+        self,
+        method: str,
+        path: str,
+        payload: Any | None = None,
+        *,
+        allow_scalar: bool = False,
+    ) -> Any:
         data = None
         headers = {
             "Accept": "application/json",
@@ -576,6 +620,8 @@ class DokployApiClient:
         except error.URLError as exc:
             raise DokployApiError(f"Dokploy API request failed: {exc.reason}.") from exc
         if isinstance(response, list):
+            return response
+        if allow_scalar and (response is True or response is False or response is None):
             return response
         if not isinstance(response, dict):
             raise DokployApiError("Dokploy API response must decode to a JSON object or array.")
@@ -696,11 +742,14 @@ def _parse_ai_provider(payload: Any) -> DokployAiProvider:
     is_enabled = payload.get("isEnabled")
     if not isinstance(is_enabled, bool):
         raise DokployApiError("Dokploy AI provider isEnabled must be a boolean.")
+    api_key = payload.get("apiKey")
+    if api_key is not None and not isinstance(api_key, str):
+        raise DokployApiError("Dokploy AI provider apiKey must be a string when present.")
     return DokployAiProvider(
         ai_id=_require_string(payload, "aiId"),
         name=_require_string(payload, "name"),
         api_url=_require_string(payload, "apiUrl"),
-        api_key=_require_string(payload, "apiKey"),
+        api_key=api_key,
         model=_require_string(payload, "model"),
         is_enabled=is_enabled,
     )

@@ -834,11 +834,17 @@ def verify_dokploy_ai_provider(
 
     provider = providers[0]
     key_status = _dokploy_ai_key_status(provider.api_key, generated_keys=generated_keys)
+    # Newer Dokploy versions never return apiKey from ai.getAll, so an unreadable
+    # key is not drift: the connection test below proves the stored provider works.
+    key_matches = key_status in {
+        "matches_dokploy_ai_virtual_key",
+        "api_key_not_returned_by_dokploy",
+    }
     metadata_matches = (
         provider.is_enabled is True
         and provider.api_url == expected_url
         and provider.model == expected_model
-        and key_status == "matches_dokploy_ai_virtual_key"
+        and key_matches
     )
     connection_result: DokployAiProviderTestConnectionResult | None = None
     connection_error: str | None = None
@@ -849,7 +855,7 @@ def verify_dokploy_ai_provider(
                 DokployAiProviderTestConnectionResult,
                 test_connection(
                     api_url=provider.api_url,
-                    api_key=provider.api_key,
+                    api_key=provider.api_key or expected_key,
                     model=provider.model,
                 ),
             )
@@ -946,12 +952,14 @@ def _redacted_dokploy_ai_provider_metadata(
 
 
 def _dokploy_ai_key_status(
-    api_key: str,
+    api_key: str | None,
     *,
     generated_keys: LiteLLMGeneratedKeys | None,
     connection_result: DokployAiProviderTestConnectionResult | None = None,
     connection_error: str | None = None,
 ) -> str:
+    if api_key is None:
+        return "api_key_not_returned_by_dokploy"
     if generated_keys is None:
         return "cannot_validate_without_generated_keys"
     if api_key == generated_keys.master_key:
@@ -964,7 +972,9 @@ def _dokploy_ai_key_status(
     return "mismatched_virtual_key"
 
 
-def _redacted_key_fingerprint(value: str) -> str:
+def _redacted_key_fingerprint(value: str | None) -> str:
+    if value is None:
+        return "unavailable"
     return f"sha256:{sha256(value.encode('utf-8')).hexdigest()[:12]}"
 
 

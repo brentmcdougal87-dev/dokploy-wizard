@@ -758,3 +758,80 @@ def test_dokploy_client_ai_provider_test_connection_requires_session_fallback() 
             api_key="sk-dokploy-ai",
             model="local/model",
         )
+
+
+def test_dokploy_client_ai_provider_create_recovers_when_dokploy_returns_empty_array() -> None:
+    requests_seen: list[tuple[str, str]] = []
+
+    def fake_request(req: request.Request) -> object:
+        requests_seen.append((req.get_method(), req.full_url))
+        if req.full_url.endswith("/api/ai.create"):
+            return []
+        if req.full_url.endswith("/api/ai.getAll"):
+            return [
+                {
+                    "aiId": "ai-1",
+                    "name": "Dokploy Wizard LiteLLM",
+                    "apiUrl": "http://litellm:4000/v1",
+                    "model": "local/model",
+                    "isEnabled": True,
+                }
+            ]
+        raise AssertionError(req.full_url)
+
+    provider = DokployApiClient(
+        api_url="https://dokploy.example.com/api",
+        api_key="dokp-key-123",
+        request_fn=fake_request,
+    ).ai_provider_create(
+        name="Dokploy Wizard LiteLLM",
+        api_url="http://litellm:4000/v1",
+        api_key="sk-dokploy-ai",
+        model="local/model",
+        is_enabled=True,
+    )
+
+    assert [method for method, _ in requests_seen] == ["POST", "GET"]
+    assert provider.ai_id == "ai-1"
+    # Dokploy >= 0.31 never returns apiKey from ai.getAll.
+    assert provider.api_key is None
+
+
+def test_dokploy_client_ai_provider_update_recovers_when_dokploy_returns_scalar() -> None:
+    requests_seen: list[str] = []
+
+    def fake_request(req: request.Request) -> object:
+        requests_seen.append(req.full_url)
+        if req.full_url.endswith("/api/ai.update"):
+            return True
+        if req.full_url.endswith("/api/ai.getAll"):
+            return [
+                {
+                    "aiId": "ai-1",
+                    "name": "Dokploy Wizard LiteLLM",
+                    "apiUrl": "http://litellm:4000/v1",
+                    "model": "local/model",
+                    "isEnabled": True,
+                }
+            ]
+        raise AssertionError(req.full_url)
+
+    provider = DokployApiClient(
+        api_url="https://dokploy.example.com/api",
+        api_key="dokp-key-123",
+        request_fn=fake_request,
+    ).ai_provider_update(
+        ai_id="ai-1",
+        name="Dokploy Wizard LiteLLM",
+        api_url="http://litellm:4000/v1",
+        api_key="sk-dokploy-ai",
+        model="local/model",
+        is_enabled=True,
+    )
+
+    assert requests_seen == [
+        "https://dokploy.example.com/api/ai.update",
+        "https://dokploy.example.com/api/ai.getAll",
+    ]
+    assert provider.ai_id == "ai-1"
+    assert provider.is_enabled is True
