@@ -6896,3 +6896,71 @@ def _host_facts(
         environment_classification="vps",
         hostname="test-host",
     )
+
+
+def test_install_retry_tolerates_redacted_secrets_in_existing_raw_input() -> None:
+    base = parse_env_file(FIXTURES_DIR / "lifecycle-headscale.env")
+    nvidia_url = "https://integrate.api.nvidia.com/v1"
+    existing_raw = RawEnvInput(
+        format_version=base.format_version,
+        values={
+            **base.values,
+            "LITELLM_NVIDIA_API_KEY": "<redacted>",
+            "LITELLM_NVIDIA_BASE_URL": nvidia_url,
+        },
+    )
+    requested_raw = RawEnvInput(
+        format_version=base.format_version,
+        values={
+            **base.values,
+            "LITELLM_NVIDIA_API_KEY": "nvapi-real-key",
+            "LITELLM_NVIDIA_BASE_URL": nvidia_url,
+        },
+    )
+    desired = resolve_desired_state(requested_raw)
+    applied = AppliedStateCheckpoint(
+        format_version=desired.format_version,
+        desired_state_fingerprint=desired.fingerprint(),
+        completed_steps=applicable_phases_for(desired),
+    )
+
+    plan = classify_install_request(
+        existing_raw=existing_raw,
+        existing_desired=desired,
+        existing_applied=applied,
+        requested_raw=requested_raw,
+        requested_desired=desired,
+    )
+
+    assert plan.mode == "noop"
+    assert plan.raw_equivalent is True
+
+
+def test_inspect_state_does_not_overwrite_canonical_install_state(tmp_path: Path) -> None:
+    env_file = FIXTURES_DIR / "lifecycle-headscale.env"
+    raw_env = parse_env_file(env_file)
+    desired = resolve_desired_state(raw_env)
+    state_dir = tmp_path / "state"
+    write_target_state(state_dir, raw_env, desired)
+    write_applied_checkpoint(
+        state_dir,
+        AppliedStateCheckpoint(
+            format_version=desired.format_version,
+            desired_state_fingerprint=desired.fingerprint(),
+            completed_steps=applicable_phases_for(desired),
+        ),
+    )
+    write_ownership_ledger(
+        state_dir,
+        OwnershipLedger(format_version=desired.format_version, resources=()),
+    )
+    raw_before = (state_dir / "raw-input.json").read_text(encoding="utf-8")
+    desired_before = (state_dir / "desired-state.json").read_text(encoding="utf-8")
+
+    exit_code = cli.main(
+        ["inspect-state", "--env-file", str(env_file), "--state-dir", str(state_dir)]
+    )
+
+    assert exit_code == 0
+    assert (state_dir / "raw-input.json").read_text(encoding="utf-8") == raw_before
+    assert (state_dir / "desired-state.json").read_text(encoding="utf-8") == desired_before

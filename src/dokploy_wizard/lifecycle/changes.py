@@ -401,9 +401,7 @@ def classify_install_request(
     requested_raw: RawEnvInput,
     requested_desired: DesiredState,
 ) -> LifecyclePlan:
-    raw_equivalent = _normalized_install_raw_values(existing_raw) == _normalized_install_raw_values(
-        requested_raw
-    )
+    raw_equivalent = _install_raw_values_equivalent(existing_raw, requested_raw)
     desired_equivalent = _normalized_install_desired_values(
         existing_desired
     ) == _normalized_install_desired_values(requested_desired)
@@ -744,6 +742,30 @@ def _normalized_install_raw_values(raw_env: RawEnvInput) -> dict[str, str]:
         for key, value in raw_env.values.items()
         if key not in _IGNORED_INSTALL_RAW_ENV_KEYS
     }
+
+
+_REDACTED_RAW_ENV_VALUE = "<redacted>"
+
+
+def _install_raw_values_equivalent(existing_raw: RawEnvInput, requested_raw: RawEnvInput) -> bool:
+    existing = _normalized_install_raw_values(existing_raw)
+    requested = _normalized_install_raw_values(requested_raw)
+    if set(existing) != set(requested):
+        return False
+    # A plain `inspect-state` used to overwrite state documents with redacted
+    # values, so an existing state may hold a placeholder where the operator now
+    # supplies a real secret. Treat the placeholder as "unchanged" instead of
+    # demanding the install request match a value that can no longer be read.
+    return all(
+        existing[key] == requested[key]
+        or _is_redacted_raw_env_value(existing[key])
+        or _is_redacted_raw_env_value(requested[key])
+        for key in existing
+    )
+
+
+def _is_redacted_raw_env_value(value: str) -> bool:
+    return value.strip().lower() == _REDACTED_RAW_ENV_VALUE
 
 
 def _normalized_modify_raw_values(raw_env: RawEnvInput) -> dict[str, str]:

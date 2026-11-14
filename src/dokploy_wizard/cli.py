@@ -653,7 +653,10 @@ def _handle_inspect_state(args: argparse.Namespace) -> int:
             ownership_ledger=loaded_state.ownership_ledger,
         )
         snapshot = cast(dict[str, Any], redact_data(snapshot))
-        if not args.dry_run:
+        # Inspecting an installed stack must stay read-only: writing the redacted
+        # snapshot over the canonical raw/desired documents would replace live
+        # secrets with placeholders and make the next install/modify look drifted.
+        if not args.dry_run and loaded_state.desired_state is None:
             write_inspection_snapshot(args.state_dir, _redacted_raw_env_input(raw_env), snapshot)
     except (OSError, StateValidationError) as error:
         raise SystemExit(_redacted_cli_error(error)) from error
