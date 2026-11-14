@@ -872,3 +872,110 @@ def test_validate_preserved_phases_rejects_unhealthy_preserved_seaweedfs_and_ope
             openclaw_backend=openclaw_backend,
             coder_backend=_UNUSED_BACKEND,
         )
+
+
+def test_validate_preserved_phases_accepts_tunnel_ingress_with_litellm_admin() -> None:
+    from dokploy_wizard.networking.planner import (
+        _build_tunnel_ingress,
+        resolve_litellm_admin_hostname,
+    )
+
+    values = {
+        "STACK_NAME": "openmerge",
+        "ROOT_DOMAIN": "openmerge.me",
+        "CLOUDFLARE_ACCOUNT_ID": "account-123",
+        "CLOUDFLARE_ZONE_ID": "zone-123",
+        "ENABLE_HEADSCALE": "true",
+    }
+    raw_env = RawEnvInput(format_version=1, values=values)
+    desired_state = resolve_desired_state(raw_env)
+    desired_ingress = _build_tunnel_ingress(
+        desired_state,
+        litellm_admin_hostname=resolve_litellm_admin_hostname(
+            raw_env=raw_env, desired_state=desired_state
+        ),
+    )
+    assert any(rule.get("hostname") == "litellm.openmerge.me" for rule in desired_ingress)
+
+    networking_backend = SimpleNamespace(
+        get_tunnel_configuration=lambda account_id, tunnel_id: desired_ingress,
+        validate_account_access=lambda account_id: None,
+        validate_zone_access=lambda zone_id: None,
+        get_tunnel=lambda account_id, tunnel_id: CloudflareTunnel(
+            tunnel_id=tunnel_id, name="openmerge-tunnel"
+        ),
+        find_tunnel_by_name=lambda account_id, tunnel_name: CloudflareTunnel(
+            tunnel_id="tunnel-123", name=tunnel_name
+        ),
+        create_tunnel=lambda account_id, tunnel_name: CloudflareTunnel(
+            tunnel_id="tunnel-123", name=tunnel_name
+        ),
+        list_dns_records=lambda zone_id, **kwargs: (
+            CloudflareDnsRecord(
+                record_id=(
+                    "dns-1"
+                    if kwargs["hostname"] == "dokploy.openmerge.me"
+                    else "dns-3"
+                    if kwargs["hostname"] == "litellm.openmerge.me"
+                    else "dns-2"
+                ),
+                name=kwargs["hostname"],
+                record_type="CNAME",
+                content=kwargs.get("content")
+                or "8df8d550-b8ad-4444-ad28-b17f1291b5f2.cfargotunnel.com",
+                proxied=True,
+            ),
+        ),
+        create_dns_record=lambda zone_id, **kwargs: CloudflareDnsRecord(
+            record_id="dns-1",
+            name=kwargs["hostname"],
+            record_type="CNAME",
+            content=kwargs["content"],
+            proxied=kwargs["proxied"],
+        ),
+        get_tunnel_token=lambda account_id, tunnel_id: "token",
+        update_tunnel_configuration=lambda account_id, tunnel_id, ingress: None,
+    )
+
+    report = validate_preserved_phases(
+        raw_env=raw_env,
+        desired_state=desired_state,
+        ownership_ledger=OwnershipLedger(
+            format_version=1,
+            resources=(
+                OwnedResource(
+                    resource_type="cloudflare_tunnel",
+                    resource_id="tunnel-123",
+                    scope="account:account-123",
+                ),
+                OwnedResource(
+                    resource_type="cloudflare_dns_record",
+                    resource_id="dns-1",
+                    scope="zone:zone-123:dokploy.openmerge.me",
+                ),
+                OwnedResource(
+                    resource_type="cloudflare_dns_record",
+                    resource_id="dns-2",
+                    scope="zone:zone-123:headscale.openmerge.me",
+                ),
+                OwnedResource(
+                    resource_type="cloudflare_dns_record",
+                    resource_id="dns-3",
+                    scope="zone:zone-123:litellm.openmerge.me",
+                ),
+            ),
+        ),
+        preserved_phases=("networking",),
+        bootstrap_backend=_UNUSED_BACKEND,
+        tailscale_backend=_UNUSED_BACKEND,
+        networking_backend=networking_backend,
+        shared_core_backend=_UNUSED_BACKEND,
+        headscale_backend=_UNUSED_BACKEND,
+        matrix_backend=_UNUSED_BACKEND,
+        nextcloud_backend=_UNUSED_BACKEND,
+        seaweedfs_backend=_UNUSED_BACKEND,
+        openclaw_backend=_UNUSED_BACKEND,
+        coder_backend=_UNUSED_BACKEND,
+    )
+
+    assert report.has_drift() is False
