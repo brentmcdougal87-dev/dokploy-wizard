@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import pytest
@@ -1015,11 +1015,18 @@ class _FakeLiteLLMAdminApi:
         *,
         teams: tuple[LiteLLMTeamRecord, ...] = (),
         keys: tuple[LiteLLMVirtualKeyRecord, ...] = (),
+        models_for_key: Callable[[str], tuple[str, ...]] | None = None,
     ) -> None:
         self._readiness_payload = readiness_payload
         self._teams = {team.team_alias: team for team in teams}
         self._keys = {key.key_alias: key for key in keys}
+        self._models_for_key = models_for_key
         self.readiness_calls = 0
+
+    def list_models_for_key(self, key: str) -> tuple[str, ...]:
+        if self._models_for_key is None:
+            raise RuntimeError("no models_for_key probe configured")
+        return self._models_for_key(key)
 
     def readiness(self) -> dict[str, object]:
         self.readiness_calls += 1
@@ -2123,3 +2130,74 @@ def test_verify_dokploy_ai_provider_accepts_listing_that_omits_api_key() -> None
         )
     ]
     assert generated.virtual_keys["dokploy-ai"] not in result.detail
+
+
+def test_shared_core_validates_hashed_litellm_keys_with_gateway_probe() -> None:
+    plan = build_shared_core_plan(stack_name="wizard-stack", enabled_packs=("openclaw",))
+    generated_keys = _generated_keys()
+    hashed_records = tuple(
+        LiteLLMVirtualKeyRecord(
+            key="a" * 64,
+            key_alias=consumer,
+            team_id=f"team-{consumer}",
+            models=("local-model.internal/unsloth-active",)
+            if consumer == "openclaw"
+            else (),
+            metadata={"consumer": consumer, "managed_by": "dokploy-wizard"},
+        )
+        for consumer in generated_keys.virtual_keys
+    )
+    probed: list[str] = []
+
+    def probe(key: str) -> tuple[str, ...]:
+        probed.append(key)
+        return ("local-model.internal/unsloth-active",)
+
+    backend = DokploySharedCoreBackend(
+        api_url="https://dokploy.example.com",
+        api_key="token",
+        stack_name="wizard-stack",
+        plan=plan,
+        litellm_generated_keys=generated_keys,
+        litellm_consumer_model_allowlists={
+            "openclaw": ("local-model.internal/unsloth-active",)
+        },
+        litellm_admin_api=_FakeLiteLLMAdminApi(
+            {"status": "connected", "db": "connected"},
+            keys=hashed_records,
+            models_for_key=probe,
+        ),
+    )
+
+    assert backend.validate_litellm_virtual_keys() is True
+    assert set(probed) == set(generated_keys.virtual_keys.values())
+
+
+def test_shared_core_rejects_hashed_litellm_keys_when_gateway_probe_fails() -> None:
+    plan = build_shared_core_plan(stack_name="wizard-stack", enabled_packs=("openclaw",))
+    generated_keys = _generated_keys()
+    hashed_records = tuple(
+        LiteLLMVirtualKeyRecord(
+            key="a" * 64,
+            key_alias=consumer,
+            team_id=f"team-{consumer}",
+            models=(),
+            metadata={"consumer": consumer, "managed_by": "dokploy-wizard"},
+        )
+        for consumer in generated_keys.virtual_keys
+    )
+    backend = DokploySharedCoreBackend(
+        api_url="https://dokploy.example.com",
+        api_key="token",
+        stack_name="wizard-stack",
+        plan=plan,
+        litellm_generated_keys=generated_keys,
+        litellm_consumer_model_allowlists={},
+        litellm_admin_api=_FakeLiteLLMAdminApi(
+            {"status": "connected", "db": "connected"},
+            keys=hashed_records,
+            models_for_key=lambda key: (),
+        ),
+    )
+
+    assert backend.validate_litellm_virtual_keys() is False

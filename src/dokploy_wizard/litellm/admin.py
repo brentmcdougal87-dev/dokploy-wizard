@@ -247,6 +247,36 @@ class LiteLLMAdminClient:
     def delete_key(self, *, key_alias: str) -> None:
         self._request_json("POST", "/key/delete", {"key_aliases": [key_alias]})
 
+    def list_models_for_key(self, key: str) -> tuple[str, ...]:
+        """Return the models a virtual key can call, proving the key is live."""
+
+        req = request.Request(
+            url=f"{self._api_url}/v1/models",
+            method="GET",
+            headers={
+                "Accept": "application/json",
+                "Authorization": f"Bearer {key}",
+            },
+        )
+        try:
+            payload = self._request_fn(req)
+        except error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            raise LiteLLMAdminError(
+                f"LiteLLM virtual key probe failed with status {exc.code}: "
+                f"{body or exc.reason}."
+            ) from exc
+        except error.URLError as exc:
+            raise LiteLLMAdminError(f"LiteLLM virtual key probe failed: {exc.reason}.") from exc
+        items = payload.get("data", payload) if isinstance(payload, dict) else payload
+        if not isinstance(items, list):
+            raise LiteLLMAdminError("LiteLLM /v1/models response must contain a data array.")
+        return tuple(
+            item["id"]
+            for item in items
+            if isinstance(item, dict) and isinstance(item.get("id"), str)
+        )
+
     def _request_json(
         self,
         method: str,

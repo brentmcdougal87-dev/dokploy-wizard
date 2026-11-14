@@ -394,3 +394,27 @@ def test_delete_key_deletes_by_alias_list_payload() -> None:
             "body": {"key_aliases": ["openclaw"]},
         }
     ]
+
+
+def test_list_models_for_key_uses_the_virtual_key_bearer_token() -> None:
+    recorded: list[tuple[str, dict[str, str]]] = []
+
+    def fake_request(req: request.Request) -> object:
+        recorded.append((req.full_url, dict(req.header_items())))
+        return {"data": [{"id": "opencode-go/deepseek-v4.1-flash"}, {"id": "sync/default-chat"}]}
+
+    client = LiteLLMAdminClient(
+        api_url="http://127.0.0.1:4000",
+        master_key="sk-master",
+        request_fn=fake_request,
+    )
+
+    models = client.list_models_for_key("sk-virtual")
+
+    assert models == ("opencode-go/deepseek-v4.1-flash", "sync/default-chat")
+    assert recorded == [
+        (
+            "http://127.0.0.1:4000/v1/models",
+            {"Authorization": "Bearer sk-virtual", "Accept": "application/json"},
+        )
+    ]

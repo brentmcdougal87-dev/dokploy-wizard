@@ -644,10 +644,24 @@ class DokploySharedCoreBackend:
             records = {record.key_alias: record for record in self._litellm_admin_api.list_keys()}
         except Exception:
             return False
+        probe_models = getattr(self._litellm_admin_api, "list_models_for_key", None)
         for consumer, expected_key in self._litellm_generated_keys.virtual_keys.items():
             record = records.get(consumer)
-            if record is None or record.key != expected_key:
+            if record is None:
                 return False
+            if record.key != expected_key:
+                # LiteLLM's key listing returns a hash, not the raw token, so an
+                # unequal value is only drift when it is a readable plaintext key.
+                # Otherwise probe the generated key against the gateway.
+                if _looks_like_plaintext_virtual_key(record.key):
+                    return False
+                if not callable(probe_models):
+                    return False
+                try:
+                    if not probe_models(expected_key):
+                        return False
+                except Exception:
+                    return False
             expected_models = tuple(
                 dict.fromkeys(self._litellm_consumer_model_allowlists.get(consumer, ()))
             )
@@ -949,6 +963,10 @@ def _redacted_dokploy_ai_provider_metadata(
         "model": provider.model,
         "name": provider.name,
     }
+
+
+def _looks_like_plaintext_virtual_key(value: str) -> bool:
+    return value.startswith("sk-")
 
 
 def _dokploy_ai_key_status(
