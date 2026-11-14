@@ -38,6 +38,36 @@ def test_bootstrap_auth_signs_in_and_creates_api_key() -> None:
     assert seen[0].endswith("/api/auth/sign-in/email")
 
 
+def test_bootstrap_auth_creates_api_key_without_per_key_rate_limit() -> None:
+    create_bodies: list[dict[str, object]] = []
+
+    def fake_request(req: request.Request, jar: http.cookiejar.CookieJar) -> object:
+        del jar
+        if req.full_url.endswith("/api/auth/sign-in/email"):
+            return {"ok": True}
+        if req.full_url.endswith("/api/user.session"):
+            return {"session": {"activeOrganizationId": "org-1"}}
+        if req.full_url.endswith("/api/user.createApiKey"):
+            body = req.data
+            assert isinstance(body, bytes)
+            create_bodies.append(json.loads(body.decode("utf-8")))
+            return {"apiKey": "dokp-key-123"}
+        raise AssertionError(req.full_url)
+
+    DokployBootstrapAuthClient(
+        base_url="http://127.0.0.1:3000",
+        request_fn=fake_request,
+    ).ensure_api_key(admin_email="admin@example.com", admin_password="secret-123")
+
+    assert create_bodies == [
+        {
+            "name": "dokploy-wizard",
+            "metadata": {"organizationId": "org-1"},
+            "rateLimitEnabled": False,
+        }
+    ]
+
+
 def test_bootstrap_auth_falls_back_to_signup_when_signin_fails() -> None:
     def fake_request(req: request.Request, jar: http.cookiejar.CookieJar) -> object:
         del jar

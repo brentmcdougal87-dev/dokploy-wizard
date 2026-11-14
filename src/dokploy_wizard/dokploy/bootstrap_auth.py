@@ -64,6 +64,10 @@ class DokployBootstrapAuthClient:
             {
                 "name": key_name,
                 "metadata": {"organizationId": organization_id},
+                # Dokploy's better-auth API-key plugin defaults to 10 requests per
+                # 24 hours per key. A single install makes far more API calls than
+                # that, so opt this wizard-managed key out of per-key rate limiting.
+                "rateLimitEnabled": False,
             },
         )
         api_key = _extract_api_key(api_key_payload)
